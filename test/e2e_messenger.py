@@ -165,6 +165,23 @@ with sync_playwright() as pw:
     A.click("#chatBar .back")
     ok(wait(lambda: A.locator("#side").is_visible(), timeout=5), "header Back works after background updates")
 
+    # ---- per-chat HQC layer (the call tests below then run over HQC rooms) ----
+    open_conv(A, "Sam Ortiz"); A.click("#chatBar [data-act=info]"); A.wait_for_selector("#setKem")
+    A.check("#setKem")
+    ok(wait(lambda: ev(B, "(async () => { const c = (await window.__pq.m.contacts()).find(c => c.name === 'George'); return (await window.__pq.m.conv(c.id))?.kem; })()") == 2, timeout=15),
+       "turning on HQC in a chat reaches the other person")
+    A.click("#main [data-act=back]"); A.wait_for_selector("#input")
+    for i in range(2):
+        A.fill("#input", f"hqc ping {i}"); A.click("#sendBtn"); wait(lambda: f"hqc ping {i}" in B.inner_text("#msgs"), timeout=15)
+        open_conv(B, "George"); B.fill("#input", f"hqc pong {i}"); B.click("#sendBtn"); wait(lambda: f"hqc pong {i}" in A.inner_text("#msgs"), timeout=15)
+    sam = ev(A, "(async () => (await window.__pq.m.contacts()).find(c => c.name === 'Sam Ortiz').id)()")
+    geo = ev(B, "(async () => (await window.__pq.m.contacts()).find(c => c.name === 'George').id)()")
+    sa = ev(A, f"window.__pq.m.liveSuites('{sam}')"); sb = ev(B, f"window.__pq.m.liveSuites('{geo}')")
+    ok(sa == {"mine": 2, "theirs": 2} and sb == {"mine": 2, "theirs": 2}, f"both ratchets run ML-KEM-1024 + HQC-3 after a couple of replies ({sa}, {sb})")
+    A.click("#chatBar [data-act=info]"); A.wait_for_selector("#kemStatus")
+    ok("both directions" in A.inner_text("#kemStatus"), "chat info shows HQC is active in both directions")
+    A.click("#main [data-act=back]"); A.wait_for_selector("#input")
+
     # ---- hang-up paths ----
     open_conv(A, "Sam Ortiz")
     A.click("[data-act=call]"); wait(lambda: B.locator("[data-act=accept]").count() > 0, timeout=15); B.click("[data-act=accept]")

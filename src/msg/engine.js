@@ -2,7 +2,8 @@
 // and call signaling. All ratchet updates run through one serial queue so state never forks.
 import { makeIdentity, safetyNumber } from '../crypto/identity.js';
 import { newIdentityDH, newSignedPrekeys, newOneTimePrekeys, publicBundle, initiate, respond } from '../crypto/pqxdh.js';
-import { initAlice, initBob, encrypt, decrypt } from '../crypto/ratchet.js';
+import { initAlice, initBob, encrypt, decrypt, setSuite, sessionSuites } from '../crypto/ratchet.js';
+import * as kem from '../crypto/kem.js';
 import { codeFromBytes } from '../crypto/code.js';
 import { kdf, sha256, randomBytes, randomId, b64, unb64, bytesToHex, hexToBytes, utf8, concatBytes } from '../crypto/prim.js';
 import { gcm } from '@noble/ciphers/aes.js';
@@ -12,6 +13,11 @@ import { Api } from './api.js';
 
 const WEEK = 7 * 864e5, MONTH = 30 * 864e5;
 const OPK_BATCH = 75, OPK_LOW = 25;
+// Replace the signed prekeys after this many bundle fetches even if the week isn't up, so one
+// post-quantum prekey never ends up decapsulating a large number of first messages.
+const SPK_MAX_FETCHES = 50;
+// v3: ML-KEM-1024 + suite-tagged KEM keys. Older sessions are dropped and rebuilt from prekeys.
+const PROTO = 3;
 const now = () => Date.now();
 
 export class Messenger extends EventTarget {
@@ -33,6 +39,8 @@ export class Messenger extends EventTarget {
     this.myId = bytesToHex(this.identity.pk);
     this.api = new Api(this.account.server, this.identity, this.account.mailbox);
     this.chain = Promise.resolve();
+    await kem.ready();
+    await this._migrate();
     await this.api.register();
     await this._maintainKeys();
     this.sock = this.api.connect((m) => this._onPush(m), (up) => { this.online = up; this.emit('net', up); if (up) this.sync(); });
@@ -49,15 +57,26 @@ export class Messenger extends EventTarget {
 
   run(fn) { const p = this.chain.then(fn, fn); this.chain = p.catch(() => {}); return p; }
 
+  /** Protocol upgrades. Keeps identity, contacts, chats and one-time prekeys; rebuilds sessions. */
+  async _migrate() {
+    if (((await db.get('kv', 'proto')) ?? 2) >= PROTO) return;
+    for (const s of await db.all('sessions')) await db.del('sessions', s.sid);
+    for (const c of await db.all('contacts')) if (c.sendSid) { delete c.sendSid; await db.put('contacts', c); }
+    for (const o of await db.all('outbox')) { await db.del('outbox', o.id); const m = o.msgId && (await db.get('messages', o.msgId)); if (m?.status === 'sending') { m.status = 'failed'; await db.put('messages', m); } }
+    const keys = await db.get('kv', 'keys');
+    if (keys) { keys.old = []; keys.spk.ts = 0; await db.put('kv', keys, 'keys'); } // forces fresh signed prekeys
+    await db.put('kv', PROTO, 'proto');
+  }
+
   // ---------------- prekeys ----------------
-  async _maintainKeys(opksOnServer) {
+  async _maintainKeys(opksOnServer, bundleFetches = 0) {
     let keys = await db.get('kv', 'keys');
     let publish = false, newOpks = [];
     if (!keys) {
       keys = { ikx: newIdentityDH(this.identity), ...newSignedPrekeys(this.identity), old: [], opks: {}, nextOpk: 1 };
       publish = true; opksOnServer = 0;
     }
-    if (now() - keys.spk.ts > WEEK) {
+    if (now() - keys.spk.ts > WEEK || bundleFetches >= SPK_MAX_FETCHES || unb64(keys.pqspk.pub)[0] !== kem.DEFAULT_SUITE) {
       keys.old.push({ spk: keys.spk, pqspk: keys.pqspk });
       Object.assign(keys, newSignedPrekeys(this.identity));
       publish = true;
@@ -130,7 +149,7 @@ export class Messenger extends EventTarget {
     const { ik, bundle, opk } = await this.api.fetchBundle(c.mb);
     if (ik !== c.ik) throw new Error('Mailbox belongs to someone else');
     const x = initiate({ identity: this.identity, ikx: this.keys.ikx }, { ik: c.ik, bundle, opk }, unb64(c.intro.psk), c.intro.pskId);
-    const s = { sid: randomId(16), contact: c.id, state: initAlice(x.sk, x.ad, x.theirSpk, x.theirPq), pre: x.pre, created: now() };
+    const s = { sid: randomId(16), contact: c.id, state: initAlice(x.sk, x.ad, x.theirSpk, x.theirPq, await this.suiteForContact(c.id)), pre: x.pre, created: now() };
     await db.put('sessions', s);
     c.sendSid = s.sid; await db.put('contacts', c);
     return s;
@@ -140,9 +159,9 @@ export class Messenger extends EventTarget {
     const s = await this._ensureSession(c);
     const inner = { p: payload };
     if (s.pre) inner.intro = { name: this.account.name, mb: this.account.mailbox };
-    const r = encrypt(s.state, JSON.stringify(inner));
+    const r = encrypt(setSuite(s.state, await this.suiteForContact(c.id)), JSON.stringify(inner));
     s.state = r.state; await db.put('sessions', s);
-    return { v: 2, sid: s.sid, ...(s.pre ? { pre: s.pre } : {}), h: r.msg.h, c: r.msg.c };
+    return { v: PROTO, sid: s.sid, ...(s.pre ? { pre: s.pre } : {}), h: r.msg.h, c: r.msg.c };
   }
 
   /** Encrypt under the queue lock, then post outside it (network never blocks the ratchet queue). */
@@ -181,8 +200,8 @@ export class Messenger extends EventTarget {
     if (this.syncing) return; this.syncing = true;
     try {
       for (let round = 0; round < 20; round++) {
-        const { msgs, opks } = await this.api.fetchMessages();
-        await this.run(() => this._maintainKeys(opks));
+        const { msgs, opks, bundleFetches } = await this.api.fetchMessages();
+        await this.run(() => this._maintainKeys(opks, bundleFetches));
         if (!msgs.length) break;
         await this.run(async () => { for (const m of msgs) await this._receive(m.data); });
         await this.api.ack(msgs.map((m) => m.id));
@@ -195,17 +214,18 @@ export class Messenger extends EventTarget {
 
   async _receive(data, eph = false) {
     let env; try { env = JSON.parse(data); } catch { return; }
-    if (env?.v !== 2 || typeof env.sid !== 'string') return;
+    if (env?.v !== PROTO || typeof env.sid !== 'string') { if (env?.v) this.emit('log', `drop v${env.v} message (update needed)`); return; }
     try {
       let s = await db.get('sessions', env.sid), fresh = null;
       if (!s) {
         if (!env.pre) return;
-        const psk = await this._pskFor(env.pre.psk);
+        const psk = await this._pskFor(env.pre.psk, env.pre.ik);
         if (!psk) { if (String(env.pre.psk).startsWith('g:')) await this._park({ raw: data }); return; }
         const r = respond({ identity: this.identity }, this.keys, this._lookup(), env.pre, psk);
         s = { sid: env.sid, contact: bytesToHex(r.ikA), state: initBob(r.sk, r.ad, r.spk, r.pqspk), pre: null, created: now() };
         fresh = { psk: b64(psk), pskId: env.pre.psk, opk: env.pre.opk, ik: env.pre.ik };
       }
+      if (s.contact) s.state = setSuite(s.state, await this.suiteForContact(s.contact));
       const d = decrypt(s.state, { h: env.h, c: env.c });
       const inner = JSON.parse(d.plaintext);
       s.state = d.state; s.pre = null; s.lastRecv = now();
@@ -231,8 +251,14 @@ export class Messenger extends EventTarget {
     }
   }
 
-  async _pskFor(pskId) {
+  async _pskFor(pskId, ikB64) {
     if (typeof pskId !== 'string') return null;
+    // A contact we already know may rebuild its session with the secret we were introduced by
+    // (e.g. after an upgrade or a lost session), whichever side's invite link it was.
+    if (typeof ikB64 === 'string') {
+      const known = await db.get('contacts', bytesToHex(unb64(ikB64))).catch(() => null);
+      if (known?.intro?.pskId === pskId) return unb64(known.intro.psk);
+    }
     if (pskId.startsWith('i:')) {
       const inv = await db.get('kv', 'invite');
       return inv && pskId === `i:${inv.id}` ? unb64(inv.secret) : null;
@@ -276,6 +302,14 @@ export class Messenger extends EventTarget {
       case 'typing': this.emit('typing', { conv, from: c.id, on: !!p.on }); break;
       case 'group': await this._onGroup(c, p); break;
       case 'call': this.emit('call', { conv, from: c.id, ...p }); break;
+      case 'kem': {
+        const v = await db.get('convs', conv);
+        if (!v || (v.type === 'group' && !v.members.includes(c.id)) || !kem.isSuite(p.suite) || (v.kem ?? kem.DEFAULT_SUITE) === p.suite) break;
+        v.kem = p.suite; await db.put('convs', v);
+        await this._system(conv, `${c.name} turned ${p.suite === kem.ML_KEM_HQC ? 'on' : 'off'} extra quantum protection (HQC)`);
+        this.emit('change');
+        break;
+      }
     }
   }
 
@@ -474,6 +508,37 @@ export class Messenger extends EventTarget {
     const v = await db.get('convs', convId);
     const payload = { t: 'call', op, ...extra, ...(v?.type === 'group' ? { g: convId.slice(2) } : {}) };
     for (const c of await this.recipients(convId)) this._send(c, payload, opts).catch(() => {});
+  }
+
+  // ---------------- post-quantum suite ----------------
+  /** The KEM suite a contact's session should use: the strongest any shared chat asks for. */
+  async suiteForContact(id) {
+    let s = kem.DEFAULT_SUITE;
+    for (const v of await db.all('convs')) {
+      if (v.kem && (v.id === id || (v.type === 'group' && !v.left && v.members.includes(id)))) s = Math.max(s, v.kem);
+    }
+    return s;
+  }
+  async suiteForConv(convId) { return Math.max(kem.DEFAULT_SUITE, (await db.get('convs', convId))?.kem ?? 0); }
+
+  /** Turn the HQC layer on or off for a chat; everyone in it follows. */
+  async setChatSuite(convId, suite) {
+    if (!kem.isSuite(suite)) throw new Error('unknown suite');
+    const v = await db.get('convs', convId); if (!v) return;
+    v.kem = suite; await db.put('convs', v);
+    await this._system(convId, `You turned ${suite === kem.ML_KEM_HQC ? 'on' : 'off'} extra quantum protection (HQC)`);
+    const payload = { t: 'kem', suite, ...(v.type === 'group' ? { g: convId.slice(2) } : {}) };
+    for (const c of await this.recipients(convId)) await this._send(c, payload).catch(() => {});
+    this.emit('change');
+  }
+
+  /** What's protecting a contact's session right now: { mine, theirs } suite numbers (null = none yet). */
+  async liveSuites(contactId) {
+    const c = await db.get('contacts', contactId);
+    const s = c?.sendSid && (await db.get('sessions', c.sendSid));
+    if (!s) return { mine: null, theirs: null };
+    const [mine, theirs] = sessionSuites(s.state);
+    return { mine, theirs };
   }
 
   // ---------------- queries ----------------

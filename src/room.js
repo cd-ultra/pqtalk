@@ -4,6 +4,7 @@ import { deriveRoom } from './crypto/code.js';
 import { safetyNumber } from './crypto/identity.js';
 import { createEphemeral, makeHello, verifyHello, encapsulateTo, decapsulateFrom, deriveRoot } from './crypto/handshake.js';
 import { PairSession } from './crypto/session.js';
+import * as kem from './crypto/kem.js';
 import { randomBytes, randomId, b64, unb64, bytesToHex } from './crypto/prim.js';
 import { RoomSignal } from './net/signal.js';
 import { tuneOpus } from './rtc/sdp.js';
@@ -15,12 +16,13 @@ const PAIR_REKEY_EVERY = 5 * 60_000;
 const SENDER_KEY_EVERY = 10 * 60_000;
 
 export class Room extends EventTarget {
-  constructor({ code, nick, identity, transport, iceServers, relayOnly = false, bitrate = 12000, ptime = 60 }) {
+  constructor({ code, nick, identity, transport, iceServers, relayOnly = false, bitrate = 12000, ptime = 60, kemSuite = kem.DEFAULT_SUITE }) {
     super();
     this.room = deriveRoom(code);
     Object.assign(this, { nick, identity, transport, iceServers, relayOnly, bitrate, ptime });
     this.peerId = randomId(8);
-    this.eph = createEphemeral();
+    this.kemSuite = kemSuite;
+    this.eph = createEphemeral(kemSuite);
     this.hello = makeHello({ roomId: this.room.roomId, peerId: this.peerId, nick, identity, eph: this.eph });
     this.helloHash = verifyHello(this.room.roomId, this.hello).hash;
     this.peers = new Map();
@@ -108,10 +110,10 @@ export class Room extends EventTarget {
       myCt: p.myKem.ct, mySs: p.myKem.ss, theirCt: p.theirKem.ct, theirSs: p.theirKem.ss,
     });
     p.myKem.ss.fill(0); p.theirKem.ss.fill(0);
-    p.session = new PairSession(root, iAmLo);
+    p.session = new PairSession(root, iAmLo, this.kemSuite);
     p.safety = safetyNumber(this.identity.pk, p.ik);
     p.status = 'connecting';
-    this.log(`🔐 PQ session with ${p.nick} (X25519 + ML-KEM-768 + room PSK)`);
+    this.log(`🔐 PQ session with ${p.nick} (X25519 + ${kem.SUITE_NAMES[this.kemSuite]} + room PSK)`);
     this._startRtc(p);
     for (const env of this.pendingPair.get(from) ?? []) this._onPairEnvelope(p, env);
     this.pendingPair.delete(from);
