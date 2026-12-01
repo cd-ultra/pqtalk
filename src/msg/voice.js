@@ -27,8 +27,9 @@ export class Voice extends EventTarget {
     const track = await this.audio.init();
     const transport = new ServerRoomTransport(this.m.account.server, deriveRoom(code).roomId);
     const iceServers = typeof this.iceServers === 'function' ? await this.iceServers() : this.iceServers;
+    const kemSuite = await this.m.suiteForConv(conv);
     const room = new Room({
-      code, nick: this.m.account.name, identity: this.m.identity, transport, iceServers,
+      code, nick: this.m.account.name, identity: this.m.identity, transport, iceServers, kemSuite,
       bitrate: mode === 'call' ? 24000 : 16000, ptime: mode === 'call' ? 20 : 40,
     });
     room.setTxTrack(track);

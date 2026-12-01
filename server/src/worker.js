@@ -91,7 +91,7 @@ export class Mailbox extends DurableObject {
       case 'PUT keys': { // publish signed prekey bundle (+ optional extra one-time prekeys)
         if (!(await authed())) return err(401, 'bad signature');
         const { bundle, opks = [] } = JSON.parse(new TextDecoder().decode(body));
-        if (bundle) await this.ctx.storage.put('bundle', bundle);
+        if (bundle) await this.ctx.storage.put({ bundle, bundleFetches: 0 });
         const count = (await this.ctx.storage.list({ prefix: 'opk:' })).size;
         const room = Math.max(0, MAX_OPKS - count);
         const add = {};
@@ -107,6 +107,8 @@ export class Mailbox extends DurableObject {
         const first = await this.ctx.storage.list({ prefix: 'opk:', limit: 1 });
         let opk = null;
         for (const [k, v] of first) { opk = v; await this.ctx.storage.delete(k); }
+        // Counted so the owner can rotate its signed prekeys early under heavy use.
+        await this.ctx.storage.put('bundleFetches', ((await this.ctx.storage.get('bundleFetches')) ?? 0) + 1);
         return json({ ik: owner, bundle, opk });
       }
       case 'POST msg': { // anyone may deposit ciphertext; ?eph=1 means deliver live only, never store
@@ -131,7 +133,8 @@ export class Mailbox extends DurableObject {
         if (!(await authed())) return err(401, 'bad signature');
         const list = await this.ctx.storage.list({ prefix: 'm:', limit: 200 });
         const opks = (await this.ctx.storage.list({ prefix: 'opk:' })).size;
-        return json({ msgs: [...list.values()], opks });
+        const bundleFetches = (await this.ctx.storage.get('bundleFetches')) ?? 0;
+        return json({ msgs: [...list.values()], opks, bundleFetches });
       }
       case 'POST ack': {
         if (!(await authed())) return err(401, 'bad signature');

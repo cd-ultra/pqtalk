@@ -1,6 +1,6 @@
 # PQTalk: a post-quantum private messenger with calls and walkie-talkie
 
-PQTalk is a Signal-style messenger that runs in the browser on Windows, macOS, iOS, Android and Linux. It has 1:1 and group chats, photos, voice messages, read receipts, typing indicators, voice calls, and a walkie-talkie mode in every chat. People find each other by invite link or QR code, with no phone number or email. Everything is end-to-end encrypted, and every key exchange is hybrid post-quantum (X25519 + ML-KEM-768).
+PQTalk is a Signal-style messenger that runs in the browser on Windows, macOS, iOS, Android and Linux. It has 1:1 and group chats, photos, voice messages, read receipts, typing indicators, voice calls, and a walkie-talkie mode in every chat. People find each other by invite link or QR code, with no phone number or email. Everything is end-to-end encrypted, and every key exchange is hybrid post-quantum (X25519 + ML-KEM-1024), with an optional per-chat HQC-3 layer.
 
 The only server is a small Cloudflare Worker that stores ciphertext until the recipient comes online. It can't read messages, see attachments, or tell who sent a message.
 
@@ -24,8 +24,9 @@ VITE_SERVER_URL=http://127.0.0.1:8787 npm run dev
 
 | Signal | PQTalk | Code |
 |---|---|---|
-| PQXDH (X25519 + ML-KEM) with signed prekeys and one-time prekeys | Same structure. The invite secret (or group secret) is also mixed in as a PSK, a quantum-safe authentication factor on top of the Ed25519 signatures. | `src/crypto/pqxdh.js` |
-| Double Ratchet + SPQR (triple ratchet) | Double Ratchet where every DH turn also carries a fresh ML-KEM-768 key and a ciphertext to the peer's previous one, mixed into the root key. A failed decrypt never changes state. | `src/crypto/ratchet.js` |
+| PQXDH (X25519 + ML-KEM) with signed prekeys and one-time prekeys | Same structure, with ML-KEM-1024. The invite secret (or group secret) is also mixed in as a PSK, a quantum-safe authentication factor on top of the Ed25519 signatures. Signed prekeys rotate weekly, or after 50 bundle fetches, whichever comes first. | `src/crypto/pqxdh.js` |
+| Double Ratchet + SPQR (triple ratchet) | Double Ratchet where every DH turn also carries a fresh ML-KEM-1024 key and a ciphertext to the peer's previous one, mixed into the root key. A failed decrypt never changes state. | `src/crypto/ratchet.js` |
+| (no Signal equivalent) | Optional per-chat HQC-3 layer (NIST's code-based backup KEM, forthcoming FIPS 207) on top of ML-KEM-1024, combined with SHA3-256 so the secret holds if either KEM does. Turn it on in chat info; to make it the default for everyone, set `DEFAULT_SUITE` in `src/crypto/kem.js`. HQC is the liboqs 0.16.0 reference code compiled to a 30 KB wasm module (`vendor/hqc/build.sh`) and checked against liboqs's 100 known-answer vectors. | `src/crypto/kem.js`, `src/crypto/hqc.js` |
 | Sealed sender | The server sees only the recipient's random mailbox ID and an opaque session ID. Sender name and mailbox are inside the encryption. | `src/msg/engine.js` |
 | Attachments | Encrypted on the device (AES-256-GCM, a random key per file). The key travels inside the message and the server stores the encrypted file for 30 days. | `src/msg/engine.js` |
 | Groups | Client-side groups with pairwise fan-out. Members who aren't each other's contacts set up sessions using the group secret as the PSK. | `src/msg/engine.js` |
@@ -34,8 +35,8 @@ VITE_SERVER_URL=http://127.0.0.1:8787 npm run dev
 
 ## Tests
 
-- `npm test`: PQXDH agreement, tampering, ratchet ordering, replay, failed-decrypt safety, many ML-KEM turns, state persistence, and the voice-room crypto.
-- `test/e2e_messenger.py`: three separate browser profiles against a local server (24 checks). It covers invites, 1:1 chat, receipts, typing, groups between strangers, photos, voice notes, offline delivery, a voice call with decrypted audio, and walkie-talkie.
+- `npm test`: HQC-3 known-answer tests, both KEM suites, switching a live ratchet to HQC, PQXDH agreement, tampering, ratchet ordering, replay, failed-decrypt safety, many ML-KEM turns, state persistence, and the voice-room crypto.
+- `test/e2e_messenger.py`: three separate browser profiles against a local server (38 checks). It covers invites, 1:1 chat, receipts, typing, groups between strangers, photos, voice notes, offline delivery, a voice call with decrypted audio, and walkie-talkie.
 
 ## Not yet done
 

@@ -1,28 +1,28 @@
 // Asynchronous session setup modeled on Signal's PQXDH, so you can message someone who is offline.
 //
-// Each device publishes a signed bundle: X25519 identity key, X25519 signed prekey, ML-KEM-768
-// signed prekey, plus X25519 one-time prekeys. The initiator computes
+// Each device publishes a signed bundle: X25519 identity key, X25519 signed prekey, a post-quantum
+// signed prekey (ML-KEM-1024, optionally + HQC-3; see kem.js), plus X25519 one-time prekeys. The initiator computes
 //   SK = HKDF( F || DH(IKa,SPKb) || DH(EKa,IKb) || DH(EKa,SPKb) [|| DH(EKa,OPKb)] || KEM(PQSPKb),
 //              salt = SHA256(PSK) )
 // where PSK is the invite secret (or the group secret for members introduced by a group). The PSK
 // adds a symmetric, quantum-safe authentication factor on top of the Ed25519 signatures.
 import { x25519, ed25519 } from '@noble/curves/ed25519.js';
-import { ml_kem768 } from '@noble/post-quantum/ml-kem.js';
+import * as kem from './kem.js';
 import { kdf, sha256, concatBytes, utf8, b64, unb64, randomBytes, wipe } from './prim.js';
 import { verify } from './identity.js';
 
-const label = (s) => utf8(`pqtalk-v2 ${s}`);
+const label = (s) => utf8(`pqtalk-v3 ${s}`);
 const F = new Uint8Array(32).fill(0xff);
 
 // ---------------- device prekeys (private state lives in IndexedDB) ----------------
-export function newSignedPrekeys(identity, now = Date.now()) {
+export function newSignedPrekeys(identity, now = Date.now(), suite = kem.DEFAULT_SUITE) {
   const id = Math.floor(now / 1000);
   const ssk = x25519.utils.randomSecretKey();
-  const kem = ml_kem768.keygen();
+  const pq = kem.keygen(suite);
   const spkPub = x25519.getPublicKey(ssk);
   return {
     spk: { id, sk: b64(ssk), pub: b64(spkPub), sig: b64(identity.sign(concatBytes(label('spk'), spkPub))), ts: now },
-    pqspk: { id, sk: b64(kem.secretKey), pub: b64(kem.publicKey), sig: b64(identity.sign(concatBytes(label('pqspk'), kem.publicKey))), ts: now },
+    pqspk: { id, sk: b64(pq.secretKey), pub: b64(pq.publicKey), sig: b64(identity.sign(concatBytes(label('pqspk'), pq.publicKey))), ts: now },
   };
 }
 
@@ -52,7 +52,8 @@ export function publicBundle(keys) {
 export function verifyBundle(ikB64, bundle) {
   const ik = unb64(ikB64);
   const ikx = unb64(bundle.ikx), spk = unb64(bundle.spk.pub), pq = unb64(bundle.pqspk.pub);
-  if (ikx.length !== 32 || spk.length !== 32 || pq.length !== 1184) throw new Error('bad bundle sizes');
+  if (ikx.length !== 32 || spk.length !== 32) throw new Error('bad bundle sizes');
+  kem.checkPublicKey(pq);
   if (!verify(unb64(bundle.ikxSig), concatBytes(label('ikx'), ikx), ik)) throw new Error('bad identity-key signature');
   if (!verify(unb64(bundle.spk.sig), concatBytes(label('spk'), spk), ik)) throw new Error('bad signed-prekey signature');
   if (!verify(unb64(bundle.pqspk.sig), concatBytes(label('pqspk'), pq), ik)) throw new Error('bad PQ-prekey signature');
@@ -80,7 +81,7 @@ export function initiate(me, them, psk, pskId) {
     x25519.getSharedSecret(ek, v.spk),
   ];
   if (them.opk) parts.push(x25519.getSharedSecret(ek, unb64(them.opk.pub)));
-  const { cipherText, sharedSecret } = ml_kem768.encapsulate(v.pq);
+  const { cipherText, sharedSecret } = kem.encapsulate(v.pq);
   parts.push(sharedSecret);
   const ikA = me.identity.pk;
   const sk = deriveSK(parts, psk, ikA, v.ik);
@@ -100,7 +101,8 @@ export function initiate(me, them, psk, pskId) {
  */
 export function respond(me, keys, lookup, pre, psk) {
   const ikA = unb64(pre.ik), ikxA = unb64(pre.ikx), ek = unb64(pre.ek), kct = unb64(pre.kct);
-  if (ikA.length !== 32 || ikxA.length !== 32 || ek.length !== 32 || kct.length !== 1088) throw new Error('bad prekey message');
+  if (ikA.length !== 32 || ikxA.length !== 32 || ek.length !== 32) throw new Error('bad prekey message');
+  kem.checkCiphertext(kct);
   const sigMsg = concatBytes(label('pre'), ikxA, ek, me.identity.pk, sha256(kct));
   if (!verify(unb64(pre.sig), sigMsg, ikA)) throw new Error('bad prekey message signature');
   const spk = lookup.spk(pre.spk), pq = lookup.pqspk(pre.pqspk);
@@ -116,7 +118,7 @@ export function respond(me, keys, lookup, pre, psk) {
     if (!o) throw new Error('one-time prekey already used');
     parts.push(x25519.getSharedSecret(unb64(o.sk), ek));
   }
-  parts.push(ml_kem768.decapsulate(kct, unb64(pq.sk)));
+  parts.push(kem.decapsulate(kct, unb64(pq.sk)));
   const sk = deriveSK(parts, psk, ikA, me.identity.pk);
   return { sk, ad: concatBytes(ikA, me.identity.pk), ikA, spk, pqspk: pq };
 }

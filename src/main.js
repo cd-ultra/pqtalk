@@ -5,6 +5,7 @@ import { Messenger } from './msg/engine.js';
 import { Voice } from './msg/voice.js';
 import { wipeAll } from './msg/store.js';
 import { bytesToHex } from './crypto/prim.js';
+import { ML_KEM, ML_KEM_HQC, DEFAULT_SUITE, SUITE_NAMES } from './crypto/kem.js';
 
 const DEFAULT_SERVER = (import.meta.env.VITE_SERVER_URL || '').replace(/\/+$/, '');
 const $ = (s, r = document) => r.querySelector(s);
@@ -503,6 +504,7 @@ async function renderInfo() {
         <p class="note">Compare these numbers with ${esc(c.name)} in person or on a call. If they match on both phones, nobody is intercepting your messages.</p>
         <button class="btn ${c.verified ? '' : 'tint'}" data-act="verify" data-id="${c.id}">${c.verified ? 'Clear verification' : 'Mark as verified'}</button></section>`;
   }
+  body += await quantumSection(v);
   if (stale(seq)) return;
   $('#main').innerHTML = `<header class="bar"><button class="icon" data-act="back" aria-label="Back">${icon('back')}</button><h1 style="font-size:17px">${v.type === 'group' ? 'Group info' : 'Contact info'}</h1></header>
     <div class="scroll"><div class="page"><div class="hero">${avatar(title, v.id, 88, v.type === 'group')}<h1 style="font-size:24px">${esc(title)}</h1></div>${body}</div></div>`;
@@ -573,10 +575,29 @@ function renderSettings() {
       <input class="t" id="setTurn" value="${esc(prefs.turnApi)}" placeholder="https://yourapp.metered.live/api/v1/turn/credentials?apiKey=…" /></label></section>
     <section class="section"><h3>Security</h3><p class="diag">Identity key ${fp}…
 Server ${esc(m.account.server)}
-Sessions: PQXDH (X25519 + ML-KEM-768), Double Ratchet with an ML-KEM step on every turn
+Sessions: PQXDH (X25519 + ML-KEM-1024), Double Ratchet with a KEM step on every turn; HQC-3 per chat
 Calls and walkie-talkie: hybrid PQ handshake, SFrame frame encryption over WebRTC</p></section>
     <button class="btn quiet danger" data-act="wipe">Delete all data on this device</button>
   </div></div>`;
+}
+
+// Per-chat post-quantum layer: ML-KEM-1024 always; HQC-3 on top when the chat asks for it.
+async function quantumSection(v) {
+  const on = Math.max(DEFAULT_SUITE, v.kem ?? 0) === ML_KEM_HQC;
+  let status = '';
+  if (v.type !== 'group') {
+    const { mine, theirs } = await m.liveSuites(v.id);
+    const want = on ? ML_KEM_HQC : ML_KEM;
+    if (mine && theirs) status = mine === want && theirs === want ? `Active now: X25519 + ${SUITE_NAMES[want]} in both directions.`
+      : 'Switching over. It takes effect once you’ve each sent a reply.';
+  }
+  return `<section class="section"><h3>Quantum protection</h3>
+    <label class="pick"><input type="checkbox" id="setKem" ${on ? 'checked' : ''} ${v.left || DEFAULT_SUITE === ML_KEM_HQC ? 'disabled' : ''} />
+      <span>Add HQC protection</span></label>
+    <p class="note">Every message and call is already protected by X25519 and ML-KEM-1024. HQC adds a second post-quantum
+      algorithm built on different math, in case lattice cryptography is ever broken. Messages grow by about 20&nbsp;KB on each
+      back-and-forth and calls take a moment longer to connect. ${v.type === 'group' ? 'Everyone in the group' : 'You both'} switch together.</p>
+    ${status ? `<p class="note" id="kemStatus">${esc(status)}</p>` : ''}</section>`;
 }
 
 // ---------------- call overlay ----------------
@@ -687,6 +708,13 @@ document.addEventListener('change', async (e) => {
       e.target.checked = (await Notification.requestPermission()) === 'granted';
     }
     prefs.notify = e.target.checked; LS.set('prefs', prefs);
+  }
+  if (e.target.id === 'setKem') {
+    e.target.disabled = true;
+    await m.setChatSuite(route.conv, e.target.checked ? ML_KEM_HQC : ML_KEM);
+    toast(e.target.checked ? 'HQC protection is on for this chat' : 'HQC protection is off for this chat');
+    if (route.view === 'info') renderInfo();
+    return;
   }
   if (e.target.id === 'setTurn') { prefs.turnApi = e.target.value.trim(); LS.set('prefs', prefs); toast('Saved; applies to your next call'); }
 });
