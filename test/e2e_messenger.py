@@ -67,7 +67,7 @@ with sync_playwright() as pw:
     ok(got, "A gets Sam's first message and learns his name (PQXDH prekey message)")
     open_conv(A, "Sam Ortiz"); A.wait_for_selector(".m .txt")
     ok("Hi George" in A.inner_text("#msgs"), "A reads the message")
-    ok(wait(lambda: "George" in B.inner_text("#chatBar")), "Sam learns George's name from the hello reply")
+    ok(wait(lambda: "george" in B.inner_text("#chatBar").lower()), "Sam learns George's name from the hello reply")
     ok(wait(lambda: B.locator(".m.me [data-status=read]").count() > 0), "Sam sees a read receipt")
     A.fill("#input", "Hey Sam! Typing test");
     ok(wait(lambda: B.locator(".typing").count() > 0, timeout=8), "typing indicator shows")
@@ -154,7 +154,7 @@ with sync_playwright() as pw:
     open_conv(A, "Sam Ortiz")
     A.click("#chatBar [data-act=info]"); A.wait_for_selector("text=Safety number")
     A.click("#main [data-act=back]")
-    ok(wait(lambda: A.locator("#chatBar").count() > 0 and "Sam" in A.inner_text("#chatBar"), timeout=5), "in-app Back returns from contact info to the chat")
+    ok(wait(lambda: A.locator("#chatBar").count() > 0 and "sam" in A.inner_text("#chatBar").lower(), timeout=5), "in-app Back returns from contact info to the chat")
     A.go_back()
     ok(wait(lambda: A.locator("#side").is_visible(), timeout=5), "phone/browser Back returns from a chat to the chat list")
     open_conv(A, "Sam Ortiz")

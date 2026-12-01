@@ -1,4 +1,4 @@
-import '@fontsource-variable/inter';
+import '@fontsource-variable/archivo/wdth.css';
 import './style.css';
 import QRCode from 'qrcode';
 import { Messenger } from './msg/engine.js';
@@ -107,7 +107,7 @@ async function boot() {
 function renderOnboarding() {
   app.dataset.pane = 'main';
   app.innerHTML = `<div class="side"></div><main class="main"><div class="scroll"><form class="page center" id="onb">
-    <div class="hero"><span class="mark">${icon('mic')}</span><h1>PQTalk</h1><p>Private messages, calls and walkie-talkie</p></div>
+    <div class="hero"><h1 class="wordmark" aria-label="PQTalk">PQ<br>Talk</h1><p>Private messages, calls and walkie-talkie.</p></div>
     <label class="f">Your name<input class="t" id="obName" maxlength="40" autocomplete="nickname" placeholder="How others will see you" required /></label>
     <label class="f ${DEFAULT_SERVER ? 'hidden' : ''}" id="obSrvWrap">Server address<input class="t" id="obSrv" type="url" placeholder="https://pqtalk-server.you.workers.dev" value="${esc(DEFAULT_SERVER)}" /></label>
     <p class="err" id="obErr" role="alert"></p>
@@ -201,7 +201,7 @@ function setRoute(r) {
   m.openConv = r.view === 'chat' ? r.conv : null;
   app.dataset.pane = r.view === 'empty' ? 'side' : 'main';
   const main = $('#main');
-  if (r.view === 'empty') main.innerHTML = `<div class="empty">${icon('shield')}<h2>Your chats are end-to-end encrypted</h2><p>Pick a chat, or start one with the pencil button.</p></div>`;
+  if (r.view === 'empty') main.innerHTML = `<div class="empty">${icon('shield')}<h2>Sealed end to end.</h2><p>Every chat and call is encrypted with post-quantum keys before it leaves this device. Pick a chat, or start one with New.</p></div>`;
   if (r.view === 'chat') renderChat();
   if (r.view === 'info') renderInfo();
   if (r.view === 'new') renderNew();
@@ -232,10 +232,10 @@ async function refreshSide() {
   }));
   setHTML(side, `<header class="bar"><h1>Chats</h1>
       <button class="icon" data-act="settings" aria-label="Settings">${icon('gear')}</button>
-      <button class="icon" data-act="new" aria-label="New chat">${icon('edit')}</button></header>
+      <button class="btn small" data-act="new" aria-label="New chat">New +</button></header>
     ${m.online === false ? '<p class="netbar">Connecting…</p>' : ''}
     <div class="scroll">${rows.join('') || `<div class="empty"><h2>No chats yet</h2><p>Share your invite link with someone to start chatting.</p>
-      <button class="btn primary" data-act="new">Invite someone</button></div>`}</div>`);
+      <button class="btn primary" data-act="new">Invite someone +</button></div>`}</div>`);
 }
 
 // ---------------- chat ----------------
@@ -494,7 +494,7 @@ async function renderInfo() {
         <div class="member">${avatar(m.account.name, m.myId, 40)}<span>${esc(m.account.name)} (you)</span></div>
         ${members.map((c) => `<button class="conv" style="padding:6px 0" data-act="contactInfo" data-id="${c.id}">
           ${avatar(c.name, c.id, 40)}<span class="mid"><b>${esc(c.name)}</b></span>${c.verified ? icon('shield', 'i vbadge') : ''}</button>`).join('')}
-        ${v.left ? '' : '<button class="btn tint" data-act="gAdd">Add members</button>'}</section>
+        ${v.left ? '' : '<button class="btn tint" data-act="gAdd">Add members +</button>'}</section>
       <div id="addPick"></div>
       ${v.left ? '' : '<button class="btn quiet danger" data-act="gLeave">Leave group</button>'}`;
   } else {
@@ -506,8 +506,8 @@ async function renderInfo() {
   }
   body += await quantumSection(v);
   if (stale(seq)) return;
-  $('#main').innerHTML = `<header class="bar"><button class="icon" data-act="back" aria-label="Back">${icon('back')}</button><h1 style="font-size:17px">${v.type === 'group' ? 'Group info' : 'Contact info'}</h1></header>
-    <div class="scroll"><div class="page"><div class="hero">${avatar(title, v.id, 88, v.type === 'group')}<h1 style="font-size:24px">${esc(title)}</h1></div>${body}</div></div>`;
+  $('#main').innerHTML = `<header class="bar"><button class="icon" data-act="back" aria-label="Back">${icon('back')}</button><h1>${v.type === 'group' ? 'Group info' : 'Contact info'}</h1></header>
+    <div class="scroll"><div class="page"><div class="hero">${avatar(title, v.id, 88, v.type === 'group')}<h1>${esc(title)}</h1></div>${body}</div></div>`;
 }
 
 async function renderAddPick() {
@@ -527,12 +527,12 @@ async function renderNew(reset = false) {
   const qr = await QRCode.toString(link, { type: 'svg', margin: 0, errorCorrectionLevel: 'M' });
   const cs = (await m.contacts()).sort((a, b) => a.name.localeCompare(b.name));
   if (stale(seq)) return;
-  $('#main').innerHTML = `<header class="bar"><button class="icon back" data-act="home" aria-label="Back">${icon('back')}</button><h1 style="font-size:17px">New chat</h1></header>
+  $('#main').innerHTML = `<header class="bar"><button class="icon back" data-act="home" aria-label="Back">${icon('back')}</button><h1>New chat</h1></header>
   <div class="scroll"><div class="page">
     <div class="menu"><button data-act="group"><span class="ic">${icon('group')}</span><span>New group<small>Chat, call and walkie-talkie with several people</small></span></button></div>
     <section class="section"><h3>Your invite link</h3>
       <div class="qr" role="img" aria-label="QR code of your invite link">${qr}</div>
-      <p class="note" style="text-align:center">Have someone scan this with their phone’s camera, or send them the link over a channel you trust. Anyone with it can message you.</p>
+      <p class="note">Have someone scan this with their phone’s camera, or send them the link over a channel you trust. Anyone with it can message you.</p>
       <div class="row"><button class="btn tint" data-act="share">${icon('link')} Share link</button><button class="btn tint" data-act="copy">Copy</button></div>
       <button class="btn quiet small" data-act="resetLink">Reset link (links you already shared stop working)</button>
     </section>
@@ -554,7 +554,7 @@ async function renderGroupNew() {
   const seq = navSeq;
   const cs = (await m.contacts()).filter((c) => !c.viaGroup).sort((a, b) => a.name.localeCompare(b.name));
   if (stale(seq)) return;
-  $('#main').innerHTML = `<header class="bar"><button class="icon" data-act="back" aria-label="Back">${icon('back')}</button><h1 style="font-size:17px">New group</h1></header>
+  $('#main').innerHTML = `<header class="bar"><button class="icon" data-act="back" aria-label="Back">${icon('back')}</button><h1>New group</h1></header>
   <div class="scroll"><div class="page">
     <label class="f">Group name<input class="t" id="newGName" maxlength="60" placeholder="Name this group" /></label>
     <section class="section"><h3>Members</h3>${cs.length ? cs.map((c) => `<label class="pick"><input type="checkbox" value="${c.id}" />${avatar(c.name, c.id, 36)}<span>${esc(c.name)}</span></label>`).join('')
@@ -566,7 +566,7 @@ async function renderGroupNew() {
 // ---------------- settings ----------------
 function renderSettings() {
   const fp = bytesToHex(m.identity.pk).match(/.{4}/g).slice(0, 8).join(' ');
-  $('#main').innerHTML = `<header class="bar"><button class="icon back" data-act="home" aria-label="Back">${icon('back')}</button><h1 style="font-size:17px">Settings</h1></header>
+  $('#main').innerHTML = `<header class="bar"><button class="icon back" data-act="home" aria-label="Back">${icon('back')}</button><h1>Settings</h1></header>
   <div class="scroll"><div class="page">
     <section class="section"><h3>Profile</h3><div class="row"><input class="t" id="setName" value="${esc(m.account.name)}" maxlength="40" style="flex:3" />
       <button class="btn tint" data-act="saveName">Save</button></div></section>
